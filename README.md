@@ -15,10 +15,14 @@ Official WebSocket package for [Vertex](https://github.com/vertex-language/verte
 Install Vertex, if you haven't yet:
 
 ```bash
+# Linux and macOS
 curl -fsSL https://vertex-language.github.io/install.sh | sh
 ```
 
-On Windows, run it in [WSL](https://learn.microsoft.com/windows/wsl/install) for now: Vertex can't link programs on Windows yet.
+```powershell
+# Windows (PowerShell)
+irm https://vertex-language.github.io/install.ps1 | iex
+```
 
 Then add `websocket` to your module:
 
