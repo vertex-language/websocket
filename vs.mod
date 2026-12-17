@@ -1,8 +1,10 @@
-module websocket
-version 0.1.0
-vertex 0.1
+name = "websocket"
+version = "0.1.0"
+vertex = "0.2"
 
-require http git https://github.com/vertex-language/http
-require tls git https://github.com/vertex-language/tls
-require crypto git https://github.com/vertex-language/crypto
-require url git https://github.com/vertex-language/url
+deps {
+    http = "*"
+    tls = "*"
+    crypto = "*"
+    url = "*"
+}

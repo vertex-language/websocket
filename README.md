@@ -27,7 +27,7 @@ irm https://vertex-language.github.io/install.ps1 | iex
 Then add `websocket` to your module:
 
 ```bash
-vertex add websocket --git https://github.com/vertex-language/websocket
+vertex add websocket
 ```
 
 ---
