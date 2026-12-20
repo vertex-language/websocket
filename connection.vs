@@ -78,23 +78,20 @@ implement Connection {
     /// one for the next call. A frame that breaks the protocol queues a close
     /// frame with the right code (1002, 1007 or 1009) and returns the error;
     /// after that, and after the peer's close frame, input is ignored.
-    public func receive(&mut self, input: &mut ByteBuffer) -> Result<()> {
+    public func receive(&mut self, input: &mut ByteBuffer) raises Error {
         loop {
             if self.failed || self.closeReceived {
                 input.clear()
-                return Ok(())
+                return
             }
-            let (header, headerLen) = match parseFrameHeader(input.asSlice()) {
-                Ok(Some(h)) => h
-                Ok(None) => return Ok(())
-                Err(e) => return self.fail(CloseCode.PROTOCOL_ERROR, e)
-            }
+            let parsed = try { parseFrameHeader(input.asSlice())? } except e { raise self.fail(CloseCode.PROTOCOL_ERROR, e) }
+            let Some((header, headerLen)) = parsed else { return }
             if header.rsv != 0 {
-                return self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "reserved bits set with no extension agreed"))
+                raise self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "reserved bits set with no extension agreed"))
             }
             match (self.role, header.mask.isSome()) {
-                (Role.Server, false) => return self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "unmasked frame from the client"))
-                (Role.Client, true) => return self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "masked frame from the server"))
+                (Role.Server, false) => raise self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "unmasked frame from the client"))
+                (Role.Client, true) => raise self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "masked frame from the server"))
                 _ => {}
             }
             // Check the size before waiting for the payload, so a peer can't
@@ -102,7 +99,7 @@ implement Connection {
             if !header.opcode.isControl() {
                 let soFar = if header.opcode == Opcode.Continuation { self.partial.len() as uint64 } else { 0 }
                 if header.payloadLen > self.maxMessageBytes || soFar + header.payloadLen > self.maxMessageBytes {
-                    return self.fail(CloseCode.MESSAGE_TOO_BIG, Error.fromString(
+                    raise self.fail(CloseCode.MESSAGE_TOO_BIG, Error.fromString(
                         ErrorKind.MessageTooBig,
                         format("message over the {}-byte limit", self.maxMessageBytes),
                     ))
@@ -113,7 +110,7 @@ implement Connection {
                 if input.capacity() < headerLen + payloadLen {
                     input.reserve(headerLen + payloadLen - input.len())
                 }
-                return Ok(())
+                return
             }
             input.advance(headerLen)
             var payload = input.splitTo(payloadLen)
@@ -124,22 +121,22 @@ implement Connection {
         }
     }
 
-    func frame(&mut self, header: FrameHeader, payload: ByteBuffer) -> Result<()> {
+    func frame(&mut self, header: FrameHeader, payload: ByteBuffer) raises Error {
         match header.opcode {
             Opcode.Text | Opcode.Binary => {
                 if self.partialKind.isSome() {
-                    return self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "a new message started before the last one finished"))
+                    raise self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "a new message started before the last one finished"))
                 }
                 if header.fin {
                     if header.opcode == Opcode.Text {
                         if fromUtf8(payload.asSlice()).isErr() {
-                            return self.fail(CloseCode.INVALID_PAYLOAD, Error.new(ErrorKind.InvalidUtf8, "text message isn't UTF-8"))
+                            raise self.fail(CloseCode.INVALID_PAYLOAD, Error.new(ErrorKind.InvalidUtf8, "text message isn't UTF-8"))
                         }
                         self.events.pushBack(Event.Message(Message.Text(Text.fromCheckedBytes(payload.freeze()))))
                     } else {
                         self.events.pushBack(Event.Message(Message.Binary(payload.freeze())))
                     }
-                    return Ok(())
+                    return
                 }
                 self.partialKind = Some(header.opcode)
                 self.partial = payload
@@ -148,7 +145,7 @@ implement Connection {
             }
             Opcode.Continuation => {
                 let Some(kind) = self.partialKind else {
-                    return self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "continuation frame with no message to continue"))
+                    raise self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "continuation frame with no message to continue"))
                 }
                 self.partial.extendFromSlice(payload.asSlice())
                 self.checkPartialUtf8()?
@@ -156,7 +153,7 @@ implement Connection {
                     // Everything but an unfinished last character was
                     // checked as it arrived.
                     if kind == Opcode.Text && self.utf8Checked != self.partial.len() {
-                        return self.fail(CloseCode.INVALID_PAYLOAD, Error.new(ErrorKind.InvalidUtf8, "text message ends inside a character"))
+                        raise self.fail(CloseCode.INVALID_PAYLOAD, Error.new(ErrorKind.InvalidUtf8, "text message ends inside a character"))
                     }
                     let whole = self.partial.split().freeze()
                     self.partialKind = None
@@ -183,15 +180,16 @@ implement Connection {
                 let (code, reason) = if body.len() == 0 {
                     (CloseCode.NO_STATUS, String.new())
                 } else if body.len() == 1 {
-                    return self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "close frame with a 1-byte payload"))
+                    raise self.fail(CloseCode.PROTOCOL_ERROR, Error.new(ErrorKind.Protocol, "close frame with a 1-byte payload"))
                 } else {
                     let code = CloseCode { code: ((body[0] as uint16) << 8) | (body[1] as uint16) }
                     if !code.isSendable() {
-                        return self.fail(CloseCode.PROTOCOL_ERROR, Error.fromString(ErrorKind.Protocol, format("invalid close code {}", code.asUint16())))
+                        raise self.fail(CloseCode.PROTOCOL_ERROR, Error.fromString(ErrorKind.Protocol, format("invalid close code {}", code.asUint16())))
                     }
-                    match fromUtf8(&body[2..]) {
-                        Ok(r) => (code, String.from(r))
-                        Err(_) => return self.fail(CloseCode.INVALID_PAYLOAD, Error.new(ErrorKind.InvalidUtf8, "close reason isn't UTF-8"))
+                    try {
+                        (code, String.from(fromUtf8(&body[2..])?))
+                    } except {
+                        raise self.fail(CloseCode.INVALID_PAYLOAD, Error.new(ErrorKind.InvalidUtf8, "close reason isn't UTF-8"))
                     }
                 }
                 self.closeReceived = true
@@ -206,30 +204,27 @@ implement Connection {
                 self.events.pushBack(Event.Close(info))
             }
         }
-        Ok(())
     }
 
     /// Checks the text reassembled so far, allowing an incomplete character
     /// at the end, so bad UTF-8 fails as soon as it arrives.
-    func checkPartialUtf8(&mut self) -> Result<()> {
+    func checkPartialUtf8(&mut self) raises Error {
         if self.partialKind != Some(Opcode.Text) {
-            return Ok(())
+            return
         }
         let rest = &self.partial.asSlice()[self.utf8Checked..]
-        match fromUtf8(rest) {
-            Ok(_) => self.utf8Checked = self.partial.len()
-            Err(e) => {
-                if e.errorLen().isSome() {
-                    return self.fail(CloseCode.INVALID_PAYLOAD, Error.new(ErrorKind.InvalidUtf8, "text message isn't UTF-8"))
-                }
-                self.utf8Checked += e.validUpTo()
+        let valid = try { fromUtf8(rest)?.len() } except e {
+            if e.errorLen().isSome() {
+                raise self.fail(CloseCode.INVALID_PAYLOAD, Error.new(ErrorKind.InvalidUtf8, "text message isn't UTF-8"))
             }
+            e.validUpTo()
         }
-        Ok(())
+        self.utf8Checked += valid
     }
 
-    /// Queues a close frame with `code` and fails the connection with `err`.
-    func fail(&mut self, code: CloseCode, err: Error) -> Result<()> {
+    /// Queues a close frame with `code` and marks the connection failed.
+    /// Returns `err`, to raise.
+    func fail(&mut self, code: CloseCode, err: Error) -> Error {
         if !self.closeSent {
             self.writeClose(code, "")
             self.closeSent = true
@@ -241,7 +236,7 @@ implement Connection {
         if self.closeInfo.isNone() {
             self.closeInfo = Some(CloseInfo.new(code, String.new(), false, false))
         }
-        Err(err)
+        err
     }
 
     /// The next event from `receive`.
@@ -251,59 +246,54 @@ implement Connection {
     public func hasEvents(&self) -> bool { !self.events.isEmpty() }
 
     /// Queues `msg` as one frame.
-    public func send(&mut self, msg: &Message) -> Result<()> {
+    public func send(&mut self, msg: &Message) raises Error {
         self.checkOpen()?
         match msg {
             Message.Text(t) => self.writeFrame(Opcode.Text, t.asBytes())
             Message.Binary(b) => self.writeFrame(Opcode.Binary, b.asSlice())
         }
-        Ok(())
     }
 
     /// Queues a ping. The payload is at most 125 bytes.
-    public func ping(&mut self, payload: &[uint8]) -> Result<()> {
+    public func ping(&mut self, payload: &[uint8]) raises Error {
         self.checkOpen()?
         if payload.len() > MAX_CONTROL_PAYLOAD_BYTES {
-            return Err(Error.new(ErrorKind.Protocol, "ping payload over 125 bytes"))
+            raise Error.new(ErrorKind.Protocol, "ping payload over 125 bytes")
         }
         self.writeFrame(Opcode.Ping, payload)
-        Ok(())
     }
 
     /// Queues an unsolicited pong (RFC 6455 allows them as a heartbeat).
-    public func pong(&mut self, payload: &[uint8]) -> Result<()> {
+    public func pong(&mut self, payload: &[uint8]) raises Error {
         self.checkOpen()?
         if payload.len() > MAX_CONTROL_PAYLOAD_BYTES {
-            return Err(Error.new(ErrorKind.Protocol, "pong payload over 125 bytes"))
+            raise Error.new(ErrorKind.Protocol, "pong payload over 125 bytes")
         }
         self.writeFrame(Opcode.Pong, payload)
-        Ok(())
     }
 
     /// Starts the close handshake. Does nothing if a close frame was already
     /// sent. `CloseCode.NO_STATUS` sends a close frame with no code; the
     /// reason is at most 123 bytes.
-    public func close(&mut self, code: CloseCode, reason: &string) -> Result<()> {
+    public func close(&mut self, code: CloseCode, reason: &string) raises Error {
         if self.closeSent {
-            return Ok(())
+            return
         }
         if code != CloseCode.NO_STATUS && !code.isSendable() {
-            return Err(Error.fromString(ErrorKind.Protocol, format("close code {} can't be sent", code.asUint16())))
+            raise Error.fromString(ErrorKind.Protocol, format("close code {} can't be sent", code.asUint16()))
         }
         if reason.len() > MAX_CONTROL_PAYLOAD_BYTES - 2 {
-            return Err(Error.new(ErrorKind.Protocol, "close reason over 123 bytes"))
+            raise Error.new(ErrorKind.Protocol, "close reason over 123 bytes")
         }
         self.writeClose(code, reason)
         self.closeSent = true
         self.closeStartedByUs = !self.closeReceived
-        Ok(())
     }
 
-    func checkOpen(&self) -> Result<()> {
+    func checkOpen(&self) raises Error {
         if self.closeSent || self.failed {
-            return Err(Error.new(ErrorKind.Closed, "the WebSocket is closed"))
+            raise Error.new(ErrorKind.Closed, "the WebSocket is closed")
         }
-        Ok(())
     }
 
     func writeClose(&mut self, code: CloseCode, reason: &string) {

@@ -6,7 +6,7 @@ package websocket
 
 import { Arc } from "sync"
 import { Duration } from "time"
-import { Debug, Formatter, Result as FmtResult } from "fmt"
+import { Debug, Formatter, Error as FmtError } from "fmt"
 import tls from "tls"
 
 /// The default message size limit: 16 MiB, the same as `http`'s body limit.
@@ -134,14 +134,14 @@ implement ServerConfig {
 }
 
 implement Debug for ServerConfig {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.debugStruct("ServerConfig")
             .field("protocols", &self.inner.protocols)
             .field("allowedOrigins", &self.inner.allowedOrigins)
             .field("maxMessageBytes", &self.inner.maxMessageBytes)
             .field("keepAlive", &self.inner.keepAlive)
             .field("closeTimeout", &self.inner.closeTimeout)
-            .finish()
+            .finish()?
     }
 }
 
@@ -266,7 +266,7 @@ implement ClientConfig {
 
 /// Header values can hold tokens and passwords, so `Debug` shows only names.
 implement Debug for ClientConfig {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var names: Vec<&string> = Vec.new()
         for (name, _) in self.inner.headers.iter() {
             names.push(name.asStr())
@@ -279,7 +279,7 @@ implement Debug for ClientConfig {
             .field("timeout", &self.inner.timeout)
             .field("maxMessageBytes", &self.inner.maxMessageBytes)
             .field("keepAlive", &self.inner.keepAlive)
-            .finish()
+            .finish()?
     }
 }
 

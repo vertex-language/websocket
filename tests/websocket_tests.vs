@@ -251,24 +251,23 @@ async func chatApp(req: Request) -> Response {
     if req.path() == "/echo" {
         return ServerConfig.new()
             .withProtocols(&["v2", "v1"])
-            .upgrade(&req, async func(var ws: WebSocket) -> websocket.Result<()> {
+            .upgrade(&req, async func(var ws: WebSocket) raises websocket.Error -> () {
                 let proto = String.from(ws.protocol().unwrapOr("none"))
                 ws.sendText(format("protocol {proto}").asStr()).await?
                 while let Some(msg) = ws.recv().await? {
                     ws.send(msg).await?
                 }
-                Ok(())
             })
     }
     if req.path() == "/fail" {
-        return websocket.upgrade(&req, async func(ws: WebSocket) -> websocket.Result<()> {
-            Err(websocket.Error.new(ErrorKind.Protocol, "the session failed"))
+        return websocket.upgrade(&req, async func(ws: WebSocket) raises websocket.Error {
+            raise websocket.Error.new(ErrorKind.Protocol, "the session failed")
         })
     }
     if req.path() == "/strict" {
         return ServerConfig.new()
             .withAllowedOrigins(&["https://*.example.com"])
-            .upgrade(&req, async func(ws: WebSocket) -> websocket.Result<()> { Ok(()) })
+            .upgrade(&req, async func(ws: WebSocket) raises websocket.Error {})
     }
     Response.notFound()
 }
@@ -313,7 +312,7 @@ async func upgradeThroughHttpNegotiatesAndRefuses() {
 func upgradeRefusesPlainRequests() {
     let plain = Request.get("http://h/echo").unwrap()
     assert(!isUpgrade(&plain))
-    let res = websocket.upgrade(&plain, async func(ws: WebSocket) -> websocket.Result<()> { Ok(()) })
+    let res = websocket.upgrade(&plain, async func(ws: WebSocket) raises websocket.Error {})
     assertEq(res.status(), StatusCode.UPGRADE_REQUIRED)
     assertEq(res.header("sec-websocket-version"), Some("13"))
 
@@ -322,10 +321,10 @@ func upgradeRefusesPlainRequests() {
         .withHeader("upgrade", "WebSocket")
         .withHeader("sec-websocket-version", "13")
     assert(isUpgrade(&noKey))
-    assertEq(websocket.upgrade(&noKey, async func(ws: WebSocket) -> websocket.Result<()> { Ok(()) }).status(), StatusCode.BAD_REQUEST)
+    assertEq(websocket.upgrade(&noKey, async func(ws: WebSocket) raises websocket.Error {}).status(), StatusCode.BAD_REQUEST)
 
     let ok = noKey.withHeader("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-    let accepted = websocket.upgrade(&ok, async func(ws: WebSocket) -> websocket.Result<()> { Ok(()) })
+    let accepted = websocket.upgrade(&ok, async func(ws: WebSocket) raises websocket.Error {})
     assertEq(accepted.status(), StatusCode.SWITCHING_PROTOCOLS)
     assertEq(accepted.header("sec-websocket-accept"), Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
     assert(accepted.hasUpgrade())
@@ -360,7 +359,7 @@ struct Room {
 }
 
 async func roomHandler(req: Request, room: Arc<Room>) -> Response {
-    websocket.upgrade(&req, async func(ws: WebSocket) -> websocket.Result<()> {
+    websocket.upgrade(&req, async func(ws: WebSocket) raises websocket.Error -> () {
         let (sender, receiver) = ws.intoSplit()
         var receiver = receiver
         room.members.lock().push(sender.clone())
@@ -371,7 +370,6 @@ async func roomHandler(req: Request, room: Arc<Room>) -> Response {
                 let _ = m.send(msg.clone()).await
             }
         }
-        Ok(())
     })
 }
 

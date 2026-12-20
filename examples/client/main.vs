@@ -9,7 +9,7 @@ import "env"
 import "websocket"
 import { CloseCode, Message } from "websocket"
 
-async func main() -> websocket.Result<()> {
+async func main() raises websocket.Error {
     let args = env.args()
     let url = if args.len() > 1 { args[1].clone() } else { "ws://127.0.0.1:8080/ws".toString() }
 
@@ -23,12 +23,11 @@ async func main() -> websocket.Result<()> {
             Some(Message.Binary(bytes)) => println("< {} bytes", bytes.len())
             None => {
                 println("the server closed: {:?}", ws.closeInfo())
-                return Ok(())
+                return
             }
         }
         i += 1
     }
     ws.close(CloseCode.NORMAL, "bye").await?
     println("closed: {:?}", ws.closeInfo().unwrap().code())
-    Ok(())
 }

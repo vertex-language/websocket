@@ -5,7 +5,7 @@ package websocket
 
 import { Bytes } from "bytes"
 import { fromUtf8, fromUtf8Unchecked } from "str"
-import { Debug, Display, Formatter, Result as FmtResult } from "fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "fmt"
 import { Result as CoreResult } from "result"
 
 /// UTF-8 text over `Bytes`: checked once when it arrives, then read with no
@@ -15,7 +15,7 @@ public struct Text {
 }
 
 implement Text {
-    /// Checks `bytes` is UTF-8.
+    /// Checks `bytes` is UTF-8, and gives them back if not.
     public func fromBytes(bytes: Bytes) -> CoreResult<Text, Bytes> {
         if fromUtf8(bytes.asSlice()).isOk() {
             Ok(Text { bytes })
@@ -62,11 +62,11 @@ implement PartialEq for Text {
 implement Eq for Text {}
 
 implement Display for Text {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr(self.asStr()) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr(self.asStr())? }
 }
 
 implement Debug for Text {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(self.asStr(), f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(self.asStr(), f)? }
 }
 
 /// One WebSocket message. Pings, pongs and close frames are handled by the
@@ -135,10 +135,10 @@ implement PartialEq for Message {
 implement Eq for Message {}
 
 implement Debug for Message {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            Message.Text(t) => f.debugTuple("Text").field(t).finish()
-            Message.Binary(b) => f.debugTuple("Binary").field(&b.len()).finish()
+            Message.Text(t) => f.debugTuple("Text").field(t).finish()?
+            Message.Binary(b) => f.debugTuple("Binary").field(&b.len()).finish()?
         }
     }
 }
@@ -169,12 +169,12 @@ implement CloseCode {
 
     /// A code that may be sent in a close frame: 1000–1003, 1007–1014 and
     /// 3000–4999.
-    public func fromUint16(code: uint16) -> Result<CloseCode> {
+    public func fromUint16(code: uint16) raises Error -> CloseCode {
         let c = CloseCode { code }
         if c.isSendable() {
-            Ok(c)
+            c
         } else {
-            Err(Error.fromString(ErrorKind.Protocol, format("{code} isn't a close code that can be sent")))
+            raise Error.fromString(ErrorKind.Protocol, format("{code} isn't a close code that can be sent"))
         }
     }
 
@@ -212,16 +212,16 @@ implement CloseCode {
 }
 
 implement Display for CloseCode {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self.name() {
-            Some(n) => f.writeStr(format("{} ({n})", self.code).asStr())
-            None => f.writeStr(format("{}", self.code).asStr())
+            Some(n) => f.writeStr(format("{} ({n})", self.code).asStr())?
+            None => f.writeStr(format("{}", self.code).asStr())?
         }
     }
 }
 
 implement Debug for CloseCode {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(self, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
 }
 
 /// How a connection ended: the browser's `CloseEvent`.

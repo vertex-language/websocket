@@ -8,7 +8,7 @@ import "env"
 import "websocket"
 import { CloseCode } from "websocket"
 
-func main() -> websocket.Result<()> {
+func main() raises websocket.Error {
     let args = env.args()
     let url = if args.len() > 1 { args[1].clone() } else { "ws://127.0.0.1:8080/ws".toString() }
 
@@ -19,5 +19,4 @@ func main() -> websocket.Result<()> {
         println("{word} -> {:?}", reply)
     }
     ws.closeBlocking(CloseCode.NORMAL, "")?
-    Ok(())
 }

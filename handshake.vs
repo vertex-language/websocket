@@ -9,7 +9,6 @@ import { Request, Response, StatusCode } from "http"
 import insecure from "crypto/insecure"
 import "encoding/base64"
 import "random"
-import { Result as CoreResult } from "result"
 
 /// The GUID RFC 6455 appends to the client's key.
 const ACCEPT_GUID: &static string = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -63,31 +62,31 @@ internal struct Accepted {
 
 /// Checks a handshake request against `config`: the `101` to send and the
 /// chosen subprotocol, or the response that refuses it.
-internal func acceptRequest(req: &Request, config: &ServerConfig) -> CoreResult<Accepted, Response> {
+internal func acceptRequest(req: &Request, config: &ServerConfig) raises Response -> Accepted {
     if !isUpgrade(req) {
         if req.header("upgrade").isNone() {
-            return Err(Response.new(StatusCode.UPGRADE_REQUIRED)
+            raise Response.new(StatusCode.UPGRADE_REQUIRED)
                 .withHeader("upgrade", "websocket")
                 .withHeader("connection", "upgrade")
                 .withHeader("sec-websocket-version", "13")
-                .withTextBody("this endpoint takes WebSocket connections"))
+                .withTextBody("this endpoint takes WebSocket connections")
         }
-        return Err(Response.badRequest("not a WebSocket handshake: needs GET with `Connection: upgrade` and `Upgrade: websocket`"))
+        raise Response.badRequest("not a WebSocket handshake: needs GET with `Connection: upgrade` and `Upgrade: websocket`")
     }
     if req.header("sec-websocket-version").map(func(v: &string) -> &string { v.trim() }) != Some("13") {
-        return Err(Response.new(StatusCode.UPGRADE_REQUIRED)
+        raise Response.new(StatusCode.UPGRADE_REQUIRED)
             .withHeader("sec-websocket-version", "13")
-            .withTextBody("unsupported WebSocket version; this server speaks 13"))
+            .withTextBody("unsupported WebSocket version; this server speaks 13")
     }
     let Some(key) = req.header("sec-websocket-key") else {
-        return Err(Response.badRequest("missing Sec-WebSocket-Key"))
+        raise Response.badRequest("missing Sec-WebSocket-Key")
     }
     match base64.decode(key.trim()) {
         Ok(bytes) if bytes.len() == 16 => {}
-        _ => return Err(Response.badRequest("Sec-WebSocket-Key isn't 16 bytes in base64"))
+        _ => raise Response.badRequest("Sec-WebSocket-Key isn't 16 bytes in base64")
     }
     if !originAllowed(req.header("origin"), req.header("host"), config.allowedOrigins()) {
-        return Err(Response.new(StatusCode.FORBIDDEN).withTextBody("origin not allowed"))
+        raise Response.new(StatusCode.FORBIDDEN).withTextBody("origin not allowed")
     }
 
     let protocol = chooseProtocol(req.header("sec-websocket-protocol"), config.protocols())
@@ -96,7 +95,7 @@ internal func acceptRequest(req: &Request, config: &ServerConfig) -> CoreResult<
     if let Some(p) = &protocol {
         res = res.withHeader("sec-websocket-protocol", p.asStr())
     }
-    Ok(Accepted { response: res, protocol })
+    Accepted { response: res, protocol }
 }
 
 /// The server's first protocol that the client offered.
@@ -178,29 +177,29 @@ internal func clientRequest(var req: Request, config: &ClientConfig) -> (Request
 }
 
 /// Checks the server's `101`: the agreed subprotocol, if any.
-internal func checkResponse(res: &Response, key: &string, config: &ClientConfig) -> Result<Option<string>> {
+internal func checkResponse(res: &Response, key: &string, config: &ClientConfig) raises Error -> Option<string> {
     if !headerHasToken(res.header("upgrade"), "websocket") {
-        return Err(Error.new(ErrorKind.Handshake, "the 101 response has no `Upgrade: websocket`"))
+        raise Error.new(ErrorKind.Handshake, "the 101 response has no `Upgrade: websocket`")
     }
     if !headerHasToken(res.header("connection"), "upgrade") {
-        return Err(Error.new(ErrorKind.Handshake, "the 101 response has no `Connection: upgrade`"))
+        raise Error.new(ErrorKind.Handshake, "the 101 response has no `Connection: upgrade`")
     }
     if res.header("sec-websocket-accept").map(func(v: &string) -> &string { v.trim() }) != Some(acceptKey(key).asStr()) {
-        return Err(Error.new(ErrorKind.Handshake, "wrong Sec-WebSocket-Accept"))
+        raise Error.new(ErrorKind.Handshake, "wrong Sec-WebSocket-Accept")
     }
     if res.header("sec-websocket-extensions").isSome() {
-        return Err(Error.new(ErrorKind.Handshake, "the server chose an extension that wasn't offered"))
+        raise Error.new(ErrorKind.Handshake, "the server chose an extension that wasn't offered")
     }
     match res.header("sec-websocket-protocol") {
-        None => Ok(None)
+        None => None
         Some(p) => {
             let p = p.trim()
             for ours in config.protocols().iter() {
                 if ours.asStr() == p {
-                    return Ok(Some(String.from(p)))
+                    return Some(String.from(p))
                 }
             }
-            Err(Error.fromString(ErrorKind.Handshake, format("the server chose subprotocol `{p}`, which wasn't offered")))
+            raise Error.fromString(ErrorKind.Handshake, format("the server chose subprotocol `{p}`, which wasn't offered"))
         }
     }
 }
