@@ -97,7 +97,7 @@ implement Shared {
 
     func closeInfo(&self) -> Option<CloseInfo> { self.closed.lock().clone() }
 
-    async func recv(&self) raises Error -> Option<Message> {
+    async func recv(&self) -> (Option<Message>, error<Error>) {
         loop {
             while self.writers.load(Ordering.Acquire) > 0 {
                 task.yieldNow().await
@@ -111,7 +111,7 @@ implement Shared {
 
     /// Reads and handles frames until a message arrives, the connection
     /// ends, or a sender is waiting.
-    async func step(&self, c: &mut Core) raises Error -> Step {
+    async func step(&self, c: &mut Core) -> (Step, error<Error>) {
         loop {
             while let Some(event) = c.conn.nextEvent() {
                 match event {
@@ -156,12 +156,13 @@ implement Shared {
                         return Step.Done(None)
                     }
                     self.record(CloseInfo.new(CloseCode.ABNORMAL, String.new(), false, true))
-                    raise Error.new(ErrorKind.ClosedAbnormally, "the connection ended without a close frame")
+                    return (nil, Error.new(ErrorKind.ClosedAbnormally, "the connection ended without a close frame"))
                 }
                 Wake.Read(Ok(_)) => {
                     c.lastRead = Instant.now()
                     c.pings = 0
-                    try { c.conn.receive(&mut c.readBuf)? } except e {
+                    let err = c.conn.receive(&mut c.readBuf)
+                    if err != nil {
                         // The close frame for the error is queued: send it,
                         // then drop the connection.
                         let _ = self.flush(c).await
@@ -169,13 +170,13 @@ implement Shared {
                             self.record(info.clone())
                         }
                         self.finishTransport(c).await
-                        raise e
+                        return (nil, err)
                     }
                 }
                 Wake.Read(Err(e)) => {
                     c.transportClosed = true
                     self.record(CloseInfo.new(CloseCode.ABNORMAL, String.new(), false, true))
-                    raise e
+                    return (nil, e)
                 }
                 Wake.Writer => return Step.Yield
                 Wake.Timer => {
@@ -184,7 +185,7 @@ implement Shared {
                         c.transportClosed = true
                         let _ = c.io.close().await
                         self.record(CloseInfo.new(CloseCode.ABNORMAL, String.new(), false, false))
-                        raise Error.new(ErrorKind.TimedOut, "no answer to keepalive pings")
+                        return (nil, Error.new(ErrorKind.TimedOut, "no answer to keepalive pings"))
                     }
                     if !c.conn.isCloseSent() {
                         let _ = c.conn.ping(&[])
@@ -204,18 +205,20 @@ implement Shared {
     }
 
     /// Writes what the connection has queued.
-    async func flush(&self, c: &mut Core) raises Error {
+    async func flush(&self, c: &mut Core) -> error<Error> {
         if !c.conn.hasOutput() || c.transportClosed {
             return
         }
         let out = c.conn.takeOutput()
-        try { c.io.writeAll(out.asSlice()).await? } except e {
+        let err = c.io.writeAll(out.asSlice()).await
+        if err != nil {
             c.transportClosed = true
-            raise e
+            return err
         }
-        try { c.io.flush().await? } except e {
+        let err = c.io.flush().await
+        if err != nil {
             c.transportClosed = true
-            raise e
+            return err
         }
     }
 
@@ -238,7 +241,7 @@ implement Shared {
 
     /// Sends a message, a ping or a close frame as a writer: the reader steps
     /// aside.
-    async func write(&self, msg: Option<&Message>, ping: Option<&[uint8]>, close: Option<(CloseCode, &string)>) raises Error {
+    async func write(&self, msg: Option<&Message>, ping: Option<&[uint8]>, close: Option<(CloseCode, &string)>) -> error<Error> {
         self.writers.fetchAdd(1, Ordering.AcqRel)
         let _ = self.wantTx.trySend(())
         let result = self.writeLocked(msg, ping, close).await
@@ -246,11 +249,11 @@ implement Shared {
         result?
     }
 
-    async func writeLocked(&self, msg: Option<&Message>, ping: Option<&[uint8]>, close: Option<(CloseCode, &string)>) raises Error {
+    async func writeLocked(&self, msg: Option<&Message>, ping: Option<&[uint8]>, close: Option<(CloseCode, &string)>) -> error<Error> {
         var guard = self.core.lock().await
         let c = &mut *guard
         if c.transportClosed && close.isNone() {
-            raise Error.new(ErrorKind.Closed, "the WebSocket is closed")
+            return Error.new(ErrorKind.Closed, "the WebSocket is closed")
         }
         if let Some(m) = msg {
             c.conn.send(m)?
@@ -264,7 +267,7 @@ implement Shared {
 
     /// Starts the close handshake and waits for the reply, discarding
     /// messages that arrive meanwhile, up to the close timeout.
-    async func closeAndWait(&self, code: CloseCode, reason: &string) raises Error {
+    async func closeAndWait(&self, code: CloseCode, reason: &string) -> error<Error> {
         self.write(None, None, Some((code, reason))).await?
         let finished = task.timeout(self.closeTimeout, async {
             while let Ok(Some(_)) = self.recv().await {}
@@ -309,27 +312,27 @@ implement WebSocket {
     /// so `while let Some(msg) = ws.recv().await?` is the whole read loop. A
     /// connection that drops without a close frame is
     /// `ErrorKind.ClosedAbnormally`.
-    public async func recv(&mut self) raises Error -> Option<Message> { self.shared.recv().await? }
+    public async func recv(&mut self) -> (Option<Message>, error<Error>) { self.shared.recv().await? }
 
     /// Sends `msg` as one frame, waiting until the socket takes it.
-    public async func send(&mut self, msg: Message) raises Error { self.shared.write(Some(&msg), None, None).await? }
+    public async func send(&mut self, msg: Message) -> error<Error> { self.shared.write(Some(&msg), None, None).await? }
 
-    public async func sendText(&mut self, text: &string) raises Error {
+    public async func sendText(&mut self, text: &string) -> error<Error> {
         let msg = Message.text(text)
         self.shared.write(Some(&msg), None, None).await?
     }
 
-    public async func sendBinary(&mut self, bytes: Bytes) raises Error {
+    public async func sendBinary(&mut self, bytes: Bytes) -> error<Error> {
         let msg = Message.Binary(bytes)
         self.shared.write(Some(&msg), None, None).await?
     }
 
     /// Sends a ping (at most 125 bytes). The pong is handled by `recv`.
-    public async func ping(&mut self, payload: &[uint8]) raises Error { self.shared.write(None, Some(payload), None).await? }
+    public async func ping(&mut self, payload: &[uint8]) -> error<Error> { self.shared.write(None, Some(payload), None).await? }
 
     /// Starts the close handshake and waits for the peer's reply, up to the
     /// close timeout. Does nothing if the connection is already closed.
-    public async func close(&mut self, code: CloseCode, reason: &string) raises Error {
+    public async func close(&mut self, code: CloseCode, reason: &string) -> error<Error> {
         self.shared.closeAndWait(code, reason).await?
     }
 
@@ -360,10 +363,10 @@ implement WebSocket {
 
     // Blocking forms, for programs with no async runtime.
 
-    public func recvBlocking(&mut self) raises Error -> Option<Message> { task.blockOn(self.recv())? }
-    public func sendBlocking(&mut self, msg: Message) raises Error { task.blockOn(self.send(msg))? }
-    public func sendTextBlocking(&mut self, text: &string) raises Error { task.blockOn(self.sendText(text))? }
-    public func closeBlocking(&mut self, code: CloseCode, reason: &string) raises Error { task.blockOn(self.close(code, reason))? }
+    public func recvBlocking(&mut self) -> (Option<Message>, error<Error>) { task.blockOn(self.recv())? }
+    public func sendBlocking(&mut self, msg: Message) -> error<Error> { task.blockOn(self.send(msg))? }
+    public func sendTextBlocking(&mut self, text: &string) -> error<Error> { task.blockOn(self.sendText(text))? }
+    public func closeBlocking(&mut self, code: CloseCode, reason: &string) -> error<Error> { task.blockOn(self.close(code, reason))? }
 }
 
 /// The sending half of a WebSocket: `Clone + Send`, so many tasks can send.
@@ -373,23 +376,23 @@ public struct Sender {
 }
 
 implement Sender {
-    public async func send(&self, msg: Message) raises Error { self.shared.write(Some(&msg), None, None).await? }
+    public async func send(&self, msg: Message) -> error<Error> { self.shared.write(Some(&msg), None, None).await? }
 
-    public async func sendText(&self, text: &string) raises Error {
+    public async func sendText(&self, text: &string) -> error<Error> {
         let msg = Message.text(text)
         self.shared.write(Some(&msg), None, None).await?
     }
 
-    public async func sendBinary(&self, bytes: Bytes) raises Error {
+    public async func sendBinary(&self, bytes: Bytes) -> error<Error> {
         let msg = Message.Binary(bytes)
         self.shared.write(Some(&msg), None, None).await?
     }
 
-    public async func ping(&self, payload: &[uint8]) raises Error { self.shared.write(None, Some(payload), None).await? }
+    public async func ping(&self, payload: &[uint8]) -> error<Error> { self.shared.write(None, Some(payload), None).await? }
 
     /// Sends a close frame without waiting; the `Receiver`'s `recv` returns
     /// `None` once the peer replies.
-    public async func close(&self, code: CloseCode, reason: &string) raises Error {
+    public async func close(&self, code: CloseCode, reason: &string) -> error<Error> {
         self.shared.write(None, None, Some((code, reason))).await?
     }
 
@@ -407,12 +410,12 @@ public struct Receiver {
 }
 
 implement Receiver {
-    public async func recv(&mut self) raises Error -> Option<Message> { self.shared.recv().await? }
+    public async func recv(&mut self) -> (Option<Message>, error<Error>) { self.shared.recv().await? }
     public func closeInfo(&self) -> Option<CloseInfo> { self.shared.closeInfo() }
 }
 
 implement Debug for WebSocket {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.debugStruct("WebSocket")
             .field("role", &self.shared.role)
             .field("protocol", &self.shared.protocol)
@@ -422,13 +425,13 @@ implement Debug for WebSocket {
 }
 
 implement Debug for Sender {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.debugStruct("Sender").field("role", &self.shared.role).finish()?
     }
 }
 
 implement Debug for Receiver {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.debugStruct("Receiver").field("role", &self.shared.role).finish()?
     }
 }

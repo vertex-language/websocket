@@ -10,7 +10,7 @@ import "websocket"
 import { Request, Response } from "http"
 import { WebSocket } from "websocket"
 
-async func echo(var ws: WebSocket) raises websocket.Error {
+async func echo(var ws: WebSocket) -> error<websocket.Error> {
     while let Some(msg) = ws.recv().await? {
         ws.send(msg).await?
     }
@@ -24,7 +24,7 @@ async func app(req: Request) -> Response {
     }
 }
 
-async func main() raises http.Error {
+async func main() -> error<http.Error> {
     println("echo on ws://127.0.0.1:8080/ws")
     http.serve("127.0.0.1:8080", app).await?
 }

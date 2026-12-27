@@ -134,7 +134,7 @@ implement ServerConfig {
 }
 
 implement Debug for ServerConfig {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.debugStruct("ServerConfig")
             .field("protocols", &self.inner.protocols)
             .field("allowedOrigins", &self.inner.allowedOrigins)
@@ -266,7 +266,7 @@ implement ClientConfig {
 
 /// Header values can hold tokens and passwords, so `Debug` shows only names.
 implement Debug for ClientConfig {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var names: Vec<&string> = Vec.new()
         for (name, _) in self.inner.headers.iter() {
             names.push(name.asStr())

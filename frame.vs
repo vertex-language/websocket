@@ -91,7 +91,7 @@ implement FrameHeader {
 ///     // the payload is the next `header.payloadLen` bytes after `used`
 /// }
 /// ```
-public func parseFrameHeader(buf: &[uint8]) raises Error -> Option<(FrameHeader, uint)> {
+public func parseFrameHeader(buf: &[uint8]) -> (Option<(FrameHeader, uint)>, error<Error>) {
     if buf.len() < 2 {
         return None
     }
@@ -100,7 +100,7 @@ public func parseFrameHeader(buf: &[uint8]) raises Error -> Option<(FrameHeader,
     let fin = (b0 & 0x80) != 0
     let rsv = (b0 >> 4) & 0x7
     let Some(opcode) = Opcode.fromUint8(b0 & 0x0F) else {
-        raise Error.fromString(ErrorKind.Protocol, format("reserved opcode {:#x}", b0 & 0x0F))
+        return (nil, Error.fromString(ErrorKind.Protocol, format("reserved opcode {:#x}", b0 & 0x0F)))
     }
     let masked = (b1 & 0x80) != 0
     let len7 = (b1 & 0x7F) as uint64
@@ -123,7 +123,7 @@ public func parseFrameHeader(buf: &[uint8]) raises Error -> Option<(FrameHeader,
             i += 1
         }
         if (n >> 63) != 0 {
-            raise Error.new(ErrorKind.Protocol, "frame length has the most significant bit set")
+            return (nil, Error.new(ErrorKind.Protocol, "frame length has the most significant bit set"))
         }
         pos += 8
         n
@@ -132,10 +132,10 @@ public func parseFrameHeader(buf: &[uint8]) raises Error -> Option<(FrameHeader,
     }
     if opcode.isControl() {
         if !fin {
-            raise Error.new(ErrorKind.Protocol, "fragmented control frame")
+            return (nil, Error.new(ErrorKind.Protocol, "fragmented control frame"))
         }
         if payloadLen > MAX_CONTROL_PAYLOAD_BYTES as uint64 {
-            raise Error.new(ErrorKind.Protocol, "control frame payload over 125 bytes")
+            return (nil, Error.new(ErrorKind.Protocol, "control frame payload over 125 bytes"))
         }
     }
     let mask = if masked {

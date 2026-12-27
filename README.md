@@ -32,7 +32,7 @@ import "websocket"
 import { Request, Response } from "http"
 import { WebSocket } from "websocket"
 
-async func echo(var ws: WebSocket) raises websocket.Error {
+async func echo(var ws: WebSocket) -> error<websocket.Error> {
     while let Some(msg) = ws.recv().await? {
         ws.send(msg).await?
     }
@@ -45,7 +45,7 @@ async func app(req: Request) -> Response {
     }
 }
 
-async func main() raises http.Error {
+async func main() -> error {
     http.serve(":8080", app).await?
 }
 ```
@@ -66,7 +66,7 @@ Connect to `ws://` or `wss://` endpoints with `websocket.connect` (or `connectWi
 import "websocket"
 import { CloseCode, Message } from "websocket"
 
-async func main() raises websocket.Error {
+async func main() -> error {
     var ws = websocket.connect("wss://echo.example.com/ws").await?
     ws.sendText("hello").await?
     match ws.recv().await? {

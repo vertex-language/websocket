@@ -35,12 +35,12 @@ public func pairWith(client: ClientConfig, server: ServerConfig) -> (WebSocket, 
 /// Serves `app` (any `http` handler) on an `io.duplex` and connects a client
 /// to `path` through a real handshake, so `websocket.upgrade` and everything
 /// around it runs as in production.
-public async func connect<F: Fn(Request) -> Fut + Send + Sync + static, Fut: Future<Output = Response> + Send>(app: F, path: &string) raises Error -> WebSocket {
+public async func connect<F: Fn(Request) -> Fut + Send + Sync + static, Fut: Future<Output = Response> + Send>(app: F, path: &string) -> (WebSocket, error<Error>) {
     connectWith(app, path, ClientConfig.new()).await?
 }
 
 /// `connect` with your own client settings: subprotocols, headers, origin.
-public async func connectWith<F: Fn(Request) -> Fut + Send + Sync + static, Fut: Future<Output = Response> + Send>(app: F, path: &string, config: ClientConfig) raises Error -> WebSocket {
+public async func connectWith<F: Fn(Request) -> Fut + Send + Sync + static, Fut: Future<Output = Response> + Send>(app: F, path: &string, config: ClientConfig) -> (WebSocket, error<Error>) {
     let (a, b) = io.duplex(DUPLEX_BYTES)
     task.spawn(async {
         let _ = http.serveConnection(b, &app).await

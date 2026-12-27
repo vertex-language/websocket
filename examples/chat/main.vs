@@ -37,7 +37,7 @@ implement Room {
     }
 }
 
-async func session(ws: WebSocket, name: string, room: Arc<Room>) raises websocket.Error {
+async func session(ws: WebSocket, name: string, room: Arc<Room>) -> error<websocket.Error> {
     let (sender, receiver) = ws.intoSplit()
     var receiver = receiver
     room.join(name.asStr(), sender)
@@ -53,12 +53,12 @@ async func session(ws: WebSocket, name: string, room: Arc<Room>) raises websocke
 
 async func app(req: Request, room: Arc<Room>) -> Response {
     let name = String.from(req.url().query().unwrapOr("anonymous"))
-    websocket.upgrade(&req, async func(ws: WebSocket) raises websocket.Error {
+    websocket.upgrade(&req, async func(ws: WebSocket) -> error<websocket.Error> {
         session(ws, name, room).await?
     })
 }
 
-async func main() raises websocket.Error {
+async func main() -> error<websocket.Error> {
     let room = Arc.new(Room { members: Mutex.new(Vec.new()) })
     let listener = TcpListener.bind("127.0.0.1:0").await?
     let port = listener.localAddress()?.port()
@@ -85,7 +85,7 @@ async func main() raises websocket.Error {
 }
 
 /// Prints what `who` receives until `line` arrives.
-async func expect(ws: &mut WebSocket, who: &string, line: &string) raises websocket.Error {
+async func expect(ws: &mut WebSocket, who: &string, line: &string) -> error<websocket.Error> {
     loop {
         match ws.recv().await? {
             Some(Message.Text(t)) => {
@@ -93,7 +93,7 @@ async func expect(ws: &mut WebSocket, who: &string, line: &string) raises websoc
                 if t.asStr() == line { return }
             }
             Some(_) => {}
-            None => raise websocket.Error.new(websocket.ErrorKind.Closed, "closed early")
+            None => return websocket.Error.new(websocket.ErrorKind.Closed, "closed early")
         }
     }
 }

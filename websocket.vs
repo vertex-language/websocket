@@ -3,7 +3,7 @@
 //
 // A server upgrades from any `http` handler and gets a `WebSocket`:
 //
-//     async func echo(var ws: WebSocket) raises websocket.Error {
+//     async func echo(var ws: WebSocket) -> error<websocket.Error> {
 //         while let Some(msg) = ws.recv().await? {
 //             ws.send(msg).await?
 //         }
@@ -33,21 +33,21 @@ import "task"
 /// `Origin`).
 ///
 /// When `session` returns, the connection is closed with code 1000, or 1011
-/// if it raised an error.
+/// if it returned an error.
 public func upgrade<F: FnOnce(WebSocket) -> Fut + Send + static, Fut: Future<Output = Result<()>> + Send + static>(req: &Request, session: F) -> Response {
     ServerConfig.new().upgrade(req, session)
 }
 
 /// Connects to a `ws://` or `wss://` URL (`http://` and `https://` work too,
 /// as in browsers) with `ClientConfig.new()`.
-public async func connect<U: IntoUrl>(url: U) raises Error -> WebSocket {
+public async func connect<U: IntoUrl>(url: U) -> (WebSocket, error<Error>) {
     connectWith(url, ClientConfig.new()).await?
 }
 
 /// Connects with `config`: subprotocols, headers, TLS settings, limits.
 /// A server that answers with anything other than `101` is
 /// `ErrorKind.Rejected`, and `err.response()` has its response.
-public async func connectWith<U: IntoUrl>(url: U, config: ClientConfig) raises Error -> WebSocket {
+public async func connectWith<U: IntoUrl>(url: U, config: ClientConfig) -> (WebSocket, error<Error>) {
     let target = httpUrl(url)?
     let (req, key) = clientRequest(Request.get(target)?, &config)
     var client = http.Client.new().withMaxRedirects(0).withMaxBodyBytes(64 * 1024)
@@ -61,43 +61,42 @@ public async func connectWith<U: IntoUrl>(url: U, config: ClientConfig) raises E
     finishConnect(res, io, &key, &config)?
 }
 
-public func connectBlocking<U: IntoUrl>(url: U) raises Error -> WebSocket {
+public func connectBlocking<U: IntoUrl>(url: U) -> (WebSocket, error<Error>) {
     task.blockOn(connect(url))?
 }
 
-public func connectWithBlocking<U: IntoUrl>(url: U, config: ClientConfig) raises Error -> WebSocket {
+public func connectWithBlocking<U: IntoUrl>(url: U, config: ClientConfig) -> (WebSocket, error<Error>) {
     task.blockOn(connectWith(url, config))?
 }
 
 /// The `http://` or `https://` URL to send the handshake to.
-func httpUrl<U: IntoUrl>(input: U) raises Error -> Url {
-    let parsed = try {
-        input.intoUrl()?
-    } except e {
-        raise Error.fromString(ErrorKind.InvalidUrl, format("invalid WebSocket URL: {e}"))
+func httpUrl<U: IntoUrl>(input: U) -> (Url, error<Error>) {
+    let (parsed, err) = input.intoUrl()
+    if err != nil {
+        return (nil, Error.fromString(ErrorKind.InvalidUrl, format("invalid WebSocket URL: {err}")))
     }
     if parsed.fragment().isSome() {
-        raise Error.new(ErrorKind.InvalidUrl, "a WebSocket URL can't have a fragment")
+        return (nil, Error.new(ErrorKind.InvalidUrl, "a WebSocket URL can't have a fragment"))
     }
     let scheme = String.from(parsed.scheme())
     let mapped = match scheme.asStr() {
         "ws" | "http" => "http"
         "wss" | "https" => "https"
-        other => raise Error.fromString(ErrorKind.InvalidUrl, format("unsupported WebSocket URL scheme `{other}`"))
+        other => return (nil, Error.fromString(ErrorKind.InvalidUrl, format("unsupported WebSocket URL scheme `{other}`")))
     }
     if scheme.asStr() == mapped {
         return parsed
     }
-    try {
-        parsed.withScheme(mapped)?
-    } except e {
-        raise Error.fromString(ErrorKind.InvalidUrl, format("invalid WebSocket URL: {e}"))
+    let (url, err) = parsed.withScheme(mapped)
+    if err != nil {
+        return (nil, Error.fromString(ErrorKind.InvalidUrl, format("invalid WebSocket URL: {err}")))
     }
+    url
 }
 
-func finishConnect(res: Response, io: Option<Upgraded>, key: &string, config: &ClientConfig) raises Error -> WebSocket {
+func finishConnect(res: Response, io: Option<Upgraded>, key: &string, config: &ClientConfig) -> (WebSocket, error<Error>) {
     let Some(io) = io else {
-        raise Error.rejected(res)
+        return (nil, Error.rejected(res))
     }
     let protocol = checkResponse(&res, key, config)?
     WebSocket.new(io, Role.Client, protocol, config.maxMessageBytes(), config.keepAlive(), config.closeTimeout())
@@ -107,7 +106,8 @@ implement ServerConfig {
     /// Answers a WebSocket handshake from inside an `http` handler; see
     /// `websocket.upgrade`.
     public func upgrade<F: FnOnce(WebSocket) -> Fut + Send + static, Fut: Future<Output = Result<()>> + Send + static>(&self, req: &Request, session: F) -> Response {
-        let accepted = try { acceptRequest(req, self)? } except refusal { return refusal }
+        let (accepted, err) = acceptRequest(req, self)
+        if err != nil { return err }
         let config = self.clone()
         let protocol = accepted.protocol
         accepted.response.withUpgrade(async func(io: Upgraded) {
@@ -121,7 +121,7 @@ implement ServerConfig {
     /// Reads the handshake request from `io` itself and answers it, for
     /// servers that don't use `http`. A refused handshake is
     /// `ErrorKind.Handshake`, after the refusal is sent.
-    public async func accept<S: Reader + Writer + Send + static>(&self, var io: S) raises Error -> WebSocket {
+    public async func accept<S: Reader + Writer + Send + static>(&self, var io: S) -> (WebSocket, error<Error>) {
         var buf = ByteBuffer.withCapacity(4096)
         let (head, used) = loop {
             if let Some(parsed) = http.parseRequestHead(buf.asSlice())? {
@@ -129,7 +129,7 @@ implement ServerConfig {
             }
             let n = io.readBuf(&mut buf).await?
             if n == 0 {
-                raise Error.new(ErrorKind.Handshake, "the connection closed before the handshake request")
+                return (nil, Error.new(ErrorKind.Handshake, "the connection closed before the handshake request"))
             }
         }
         buf.advance(used)
@@ -138,11 +138,12 @@ implement ServerConfig {
         for field in head.headers.entries().iter() {
             req = req.withAppendedHeader(field.name.asStr(), field.value.asStr())
         }
-        let accepted = try { acceptRequest(&req, self)? } except refusal {
-            let out = http.encodeResponse(&refusal, false, false)?
+        let (accepted, err) = acceptRequest(&req, self)
+        if err != nil {
+            let out = http.encodeResponse(&err, false, false)?
             let _ = io.writeAll(out.asSlice()).await
             let _ = io.close().await
-            raise Error.fromString(ErrorKind.Handshake, format("refused the handshake with {}", refusal.status().asUint16()))
+            return (nil, Error.fromString(ErrorKind.Handshake, format("refused the handshake with {}", err.status().asUint16())))
         }
         let out = http.encodeResponse(&accepted.response, true, true)?
         io.writeAll(out.asSlice()).await?
@@ -150,7 +151,7 @@ implement ServerConfig {
         self.wrap(Upgraded.new(io, buf.split().freeze()), accepted.protocol.asDeref())
     }
 
-    public func acceptBlocking<S: Reader + Writer + Send + static>(&self, io: S) raises Error -> WebSocket {
+    public func acceptBlocking<S: Reader + Writer + Send + static>(&self, io: S) -> (WebSocket, error<Error>) {
         task.blockOn(self.accept(io))?
     }
 
@@ -164,14 +165,15 @@ implement ServerConfig {
 implement ClientConfig {
     /// Runs the client handshake over a stream you opened yourself (a
     /// proxy tunnel, a Unix socket, an `io.duplex` in tests).
-    public async func connect<U: IntoUrl, S: Reader + Writer + Send + static>(&self, url: U, io: S) raises Error -> WebSocket {
+    public async func connect<U: IntoUrl, S: Reader + Writer + Send + static>(&self, url: U, io: S) -> (WebSocket, error<Error>) {
         let target = httpUrl(url)?
         let (req, key) = clientRequest(Request.get(target)?, self)
         let handshake = http.upgradeOver(io, &req, 64 * 1024)
         let (res, upgraded) = match self.timeout() {
             Some(t) => {
-                let result = try { task.timeout(t, handshake).await? } except {
-                    raise Error.new(ErrorKind.TimedOut, "the WebSocket handshake timed out")
+                let (result, err) = task.timeout(t, handshake).await
+                if err != nil {
+                    return (nil, Error.new(ErrorKind.TimedOut, "the WebSocket handshake timed out"))
                 }
                 result?
             }

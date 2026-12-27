@@ -62,11 +62,11 @@ implement PartialEq for Text {
 implement Eq for Text {}
 
 implement Display for Text {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr(self.asStr())? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr(self.asStr())? }
 }
 
 implement Debug for Text {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(self.asStr(), f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Debug.fmt(self.asStr(), f)? }
 }
 
 /// One WebSocket message. Pings, pongs and close frames are handled by the
@@ -135,7 +135,7 @@ implement PartialEq for Message {
 implement Eq for Message {}
 
 implement Debug for Message {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             Message.Text(t) => f.debugTuple("Text").field(t).finish()?
             Message.Binary(b) => f.debugTuple("Binary").field(&b.len()).finish()?
@@ -169,12 +169,12 @@ implement CloseCode {
 
     /// A code that may be sent in a close frame: 1000–1003, 1007–1014 and
     /// 3000–4999.
-    public func fromUint16(code: uint16) raises Error -> CloseCode {
+    public func fromUint16(code: uint16) -> (CloseCode, error<Error>) {
         let c = CloseCode { code }
         if c.isSendable() {
             c
         } else {
-            raise Error.fromString(ErrorKind.Protocol, format("{code} isn't a close code that can be sent"))
+            return (nil, Error.fromString(ErrorKind.Protocol, format("{code} isn't a close code that can be sent")))
         }
     }
 
@@ -212,7 +212,7 @@ implement CloseCode {
 }
 
 implement Display for CloseCode {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self.name() {
             Some(n) => f.writeStr(format("{} ({n})", self.code).asStr())?
             None => f.writeStr(format("{}", self.code).asStr())?
@@ -221,7 +221,7 @@ implement Display for CloseCode {
 }
 
 implement Debug for CloseCode {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(self, f)? }
 }
 
 /// How a connection ended: the browser's `CloseEvent`.

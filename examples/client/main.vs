@@ -9,7 +9,7 @@ import "env"
 import "websocket"
 import { CloseCode, Message } from "websocket"
 
-async func main() raises websocket.Error {
+async func main() -> error<websocket.Error> {
     let args = env.args()
     let url = if args.len() > 1 { args[1].clone() } else { "ws://127.0.0.1:8080/ws".toString() }
 
